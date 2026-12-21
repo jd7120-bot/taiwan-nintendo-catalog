@@ -307,6 +307,22 @@
       .pager button:disabled { opacity: .4; cursor: default; }
       .pager .gap { color: var(--ink-3); padding: 0 2px; }
       .hidden { display: none !important; }
+      .menu-btn { position:absolute; right:50px; top:6px; width:38px; height:38px; min-height:38px; border-radius:50%; border:1px solid rgba(0,0,0,.12); background:rgba(255,255,255,.92); cursor:pointer; font-size:19px; line-height:1; padding:0; color:#55565f; }
+      .card-menu { position:absolute; right:6px; top:50px; z-index:5; background:var(--surface); border:1px solid var(--line); border-radius:8px; box-shadow:var(--shadow); padding:5px; min-width:190px; }
+      .card-menu button { display:block; width:100%; text-align:left; border:0; background:none; padding:9px 10px; border-radius:6px; cursor:pointer; font-size:13.5px; }
+      .card-menu button:hover { background:var(--surface-2); }
+      .cover { overflow:visible; }
+      .cover img { border-radius:0; }
+      .card { overflow:visible; }
+      .toast { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); z-index:50; background:#26262d; color:#fff; border-radius:10px; padding:11px 14px; display:flex; gap:14px; align-items:center; box-shadow:0 8px 28px rgba(0,0,0,.35); font-size:14px; max-width:92vw; }
+      .toast button { border:0; background:none; color:#ff8f98; font-weight:800; cursor:pointer; padding:4px 2px; }
+      .hidden-panel { border-top:1px dashed var(--line); padding-top:12px; margin-top:12px; }
+      .hidden-panel summary { cursor:pointer; font-weight:700; font-size:14.5px; padding:4px 0; }
+      .hidden-list { display:flex; flex-wrap:wrap; gap:7px; margin:10px 0; }
+      .hidden-tag { display:inline-flex; align-items:center; gap:6px; background:var(--chip); border:1px solid var(--line); border-radius:999px; padding:4px 6px 4px 12px; font-size:13px; }
+      .hidden-tag button { border:0; background:transparent; cursor:pointer; width:26px; height:26px; min-height:26px; border-radius:50%; font-size:15px; line-height:1; padding:0; color:var(--ink-2); }
+      .hidden-empty { color:var(--ink-3); font-size:13.5px; margin:10px 0; }
+      .card.is-hidden { opacity:.45; }
     </style>
   </head>
   <body>
@@ -372,6 +388,7 @@
           <label class="toggle"><input type="checkbox" id="fZh" />支援繁體中文</label>
           <label class="toggle"><input type="checkbox" id="fReleased" />只看已發售</label>
           <label class="toggle"><input type="checkbox" id="fFav" />只看收藏</label>
+          <label class="toggle"><input type="checkbox" id="fShowHidden" />顯示已隱藏</label>
           <button class="clear-btn" id="clearAll" type="button">清除全部篩選</button>
         </div>
 
@@ -388,6 +405,15 @@
           <div class="pub-list" id="pubList"></div>
         </details>
         <div class="sel-pubs" id="selPubs"></div>
+        <details class="hidden-panel" id="hiddenPanel">
+          <summary>已隱藏 <span id="hiddenSummaryCnt" style="color:var(--ink-3);font-weight:400;font-size:13px"></span></summary>
+          <div id="hiddenLists"></div>
+          <div class="row">
+            <button class="clear-btn" id="exportHidden" type="button">匯出隱藏清單</button>
+            <label class="clear-btn" style="display:inline-flex;align-items:center;cursor:pointer">匯入隱藏清單<input id="importHidden" type="file" accept=".json,application/json" style="display:none" /></label>
+            <button class="clear-btn" id="clearHidden" type="button">全部取消隱藏</button>
+          </div>
+        </details>
       </section>
 
       <div id="loadingState" class="state">
@@ -413,6 +439,7 @@
         <nav class="pager" id="pager" aria-label="分頁"></nav>
       </div>
     </main>
+    <div id="toast" class="toast hidden" role="status"></div>
 
     <script>
       "use strict";
@@ -428,16 +455,18 @@
       var GENRES = ["動作", "冒險", "RPG", "策略", "模擬", "運動", "競速", "益智", "派對", "音樂", "射擊", "格鬥", "恐怖", "休閒"];
       var UNKNOWN = "待確認";
       var FAV_KEY = "tw-nintendo-catalog-public-favs";
+      var HIDDEN_KEY = "tw-nintendo-catalog-public-hidden";
 
       var games = [];
       var updatedAt = null;
       var state = {
         q: "", genre: "", pubs: {}, platform: "",
         priceMin: "", priceMax: "", minDisc: 0, endingIn: "",
-        sale: false, zh: false, released: false, favOnly: false,
+        sale: false, zh: false, released: false, favOnly: false, showHidden: false,
         sort: "deal", page: 1
       };
       var favs = loadFavs();
+      var hidden = loadHidden();
 
       function $(id) { return document.getElementById(id); }
       function loadFavs() {
@@ -450,6 +479,67 @@
       }
       function saveFavs() {
         try { localStorage.setItem(FAV_KEY, JSON.stringify(Object.keys(favs))); } catch (e) {}
+      }
+      function loadHidden() {
+        try {
+          var v = JSON.parse(localStorage.getItem(HIDDEN_KEY) || "{}");
+          return { games: (v && v.games) || {}, pubs: (v && v.pubs) || {} };
+        } catch (e) { return { games: {}, pubs: {} }; }
+      }
+      function saveHidden() {
+        try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(hidden)); } catch (e) {}
+      }
+      function pubKey(g) { return (g.publisher || "").trim().toLowerCase(); }
+      function isHiddenGame(g) { return !!(hidden.games[g.nsuid] || (pubKey(g) && hidden.pubs[pubKey(g)])); }
+      function visibleGames() { return games.filter(function (g) { return !isHiddenGame(g); }); }
+      var toastTimer = null;
+      function showToast(msg, undoFn) {
+        var t = $("toast");
+        t.innerHTML = "<span>" + esc(msg) + '</span><button type="button" id="toastUndo">復原</button>';
+        t.classList.remove("hidden");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { t.classList.add("hidden"); }, 6000);
+        $("toastUndo").addEventListener("click", function () {
+          t.classList.add("hidden");
+          if (undoFn) undoFn();
+        });
+      }
+      function refreshAfterHiddenChange() {
+        saveHidden();
+        renderStats();
+        buildGenres();
+        buildPublishers();
+        renderHiddenPanel();
+        applyAndRender();
+      }
+      function renderHiddenPanel() {
+        var gIds = Object.keys(hidden.games), pKeys = Object.keys(hidden.pubs);
+        $("hiddenSummaryCnt").textContent = "（遊戲 " + gIds.length + " 款、發行商 " + pKeys.length + " 家）";
+        if (!gIds.length && !pKeys.length) {
+          $("hiddenLists").innerHTML = '<div class="hidden-empty">還沒有隱藏任何遊戲或發行商。卡片右上角「⋯」可以隱藏。</div>';
+          return;
+        }
+        var byId = {};
+        games.forEach(function (g) { byId[g.nsuid] = g; });
+        var html = "";
+        if (pKeys.length) {
+          html += '<div class="hidden-list">' + pKeys.map(function (k) {
+            return '<span class="hidden-tag">發行商：' + esc(hidden.pubs[k]) + '<button type="button" data-unhide-pub="' + esc(k) + '" aria-label="取消隱藏">×</button></span>';
+          }).join("") + "</div>";
+        }
+        if (gIds.length) {
+          html += '<div class="hidden-list">' + gIds.map(function (id) {
+            var nm = byId[id] ? byId[id].name : hidden.games[id];
+            return '<span class="hidden-tag">' + esc(nm) + '<button type="button" data-unhide-game="' + esc(id) + '" aria-label="取消隱藏">×</button></span>';
+          }).join("") + "</div>";
+        }
+        $("hiddenLists").innerHTML = html;
+        Array.prototype.forEach.call($("hiddenLists").querySelectorAll("[data-unhide-pub]"), function (b) {
+          b.addEventListener("click", function () { delete hidden.pubs[b.getAttribute("data-unhide-pub")]; refreshAfterHiddenChange(); });
+        });
+        Array.prototype.forEach.call($("hiddenLists").querySelectorAll("[data-unhide-game]"), function (b) {
+          b.addEventListener("click", function () { delete hidden.games[b.getAttribute("data-unhide-game")]; refreshAfterHiddenChange(); });
+        });
       }
       function esc(s) {
         return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -531,7 +621,8 @@
             updatedAt = data.updated_at || null;
             $("loadingState").classList.add("hidden");
             $("content").classList.remove("hidden");
-            renderStats(data);
+            renderStats();
+            renderHiddenPanel();
             buildGenres();
             buildPublishers();
             applyAndRender();
@@ -548,26 +639,27 @@
         loadFrom(0, []);
       }
 
-      function renderStats(data) {
-        var priced = games.filter(function (g) { return g.regularPrice != null; }).length;
-        var sale = games.filter(isOnSale).length;
-        $("stTotal").textContent = fmtNum(data.total != null ? data.total : games.length);
+      function renderStats() {
+        var vis = visibleGames();
+        var priced = vis.filter(function (g) { return g.regularPrice != null; }).length;
+        var sale = vis.filter(isOnSale).length;
+        $("stTotal").textContent = fmtNum(vis.length);
         $("stPriced").textContent = fmtNum(priced);
-        $("stSale").textContent = fmtNum(data.on_sale != null ? data.on_sale : sale);
+        $("stSale").textContent = fmtNum(sale);
         $("stUpdated").textContent = fmtDateTime(updatedAt);
       }
 
       /* ---------- filter UI builders ---------- */
       function buildGenres() {
         var counts = {};
-        games.forEach(function (g) {
+        visibleGames().forEach(function (g) {
           if (!g.genres || !g.genres.length) counts[UNKNOWN] = (counts[UNKNOWN] || 0) + 1;
           else g.genres.forEach(function (t) { counts[t] = (counts[t] || 0) + 1; });
         });
-        var html = '<button type="button" class="chip" data-genre="" aria-pressed="true">全部類型</button>';
+        var html = '<button type="button" class="chip" data-genre="" aria-pressed="' + (state.genre ? "false" : "true") + '">全部類型</button>';
         GENRES.concat([UNKNOWN]).forEach(function (t) {
           if (!counts[t]) return;
-          html += '<button type="button" class="chip" data-genre="' + esc(t) + '" aria-pressed="false">' + esc(t) + '<span class="cnt">' + counts[t].toLocaleString("zh-Hant-TW") + '</span></button>';
+          html += '<button type="button" class="chip" data-genre="' + esc(t) + '" aria-pressed="' + (state.genre === t ? "true" : "false") + '">' + esc(t) + '<span class="cnt">' + counts[t].toLocaleString("zh-Hant-TW") + '</span></button>';
         });
         $("genreChips").innerHTML = html;
         Array.prototype.forEach.call($("genreChips").querySelectorAll(".chip"), function (chip) {
@@ -585,7 +677,7 @@
       var pubCounts = [];
       function buildPublishers() {
         var map = {};
-        games.forEach(function (g) {
+        visibleGames().forEach(function (g) {
           var p = (g.publisher || "").trim();
           if (!p) return;
           var key = p.toLowerCase();
@@ -600,7 +692,7 @@
           return { key: k, name: best, count: e.count };
         }).sort(function (a, b) { return b.count - a.count || a.name.localeCompare(b.name); });
         $("pubSummaryCnt").textContent = "（共 " + pubCounts.length + " 家）";
-        renderPubList("");
+        renderPubList($("pubQ") ? $("pubQ").value : "");
       }
       function renderPubList(filter) {
         var f = (filter || "").trim().toLowerCase();
@@ -672,6 +764,7 @@
         var pubKeys = Object.keys(state.pubs);
         var today = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Taipei" }));
         var list = games.filter(function (g) {
+          if (!state.showHidden && isHiddenGame(g)) return false;
           if (q) {
             var qNorm = q.replace(/瑪利歐/g, "mario");
             var hay = ((g.name || "") + " " + (g.publisher || "")).toLowerCase().replace(/瑪利歐/g, "mario");
@@ -772,9 +865,10 @@
         }
         var platCls = g.platform === "Nintendo Switch 2" ? "plat s2" : "plat";
         var platTxt = g.platform === "Nintendo Switch 2" ? "Switch 2" : "Switch";
-        return '<article class="card">' +
+        return '<article class="card' + (isHiddenGame(g) ? ' is-hidden' : '') + '">' +
           '<div class="cover">' + cover +
             (sale ? '<span class="badge-off">-' + g.discountPct + '%</span>' : "") +
+            '<button type="button" class="menu-btn" data-menu="' + esc(g.nsuid) + '" aria-label="更多操作">⋯</button>' +
             '<button type="button" class="fav' + fav + '" data-fav="' + esc(g.nsuid) + '" aria-label="收藏">' +
               '<svg viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>' +
             '</button>' +
@@ -843,6 +937,35 @@
         Array.prototype.forEach.call($("grid").querySelectorAll("[data-pubname]"), function (b) {
           b.addEventListener("click", function () { selectPublisherByName(b.getAttribute("data-pubname")); });
         });
+        Array.prototype.forEach.call($("grid").querySelectorAll("[data-menu]"), function (b) {
+          b.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            var id = b.getAttribute("data-menu");
+            var g = null;
+            games.forEach(function (x) { if (String(x.nsuid) === String(id)) g = x; });
+            if (!g) return;
+            var old = $("grid").querySelector(".card-menu");
+            if (old) old.remove();
+            var pk = pubKey(g);
+            var pubCount = pk ? games.filter(function (x) { return pubKey(x) === pk; }).length : 0;
+            var menu = document.createElement("div");
+            menu.className = "card-menu";
+            menu.innerHTML = '<button type="button" data-act="game">隱藏此遊戲</button>' +
+              (pk ? '<button type="button" data-act="pub">隱藏發行商「' + esc(g.publisher) + '」（' + pubCount + ' 款）</button>' : "");
+            b.parentElement.appendChild(menu);
+            menu.querySelector('[data-act="game"]').addEventListener("click", function () {
+              hidden.games[g.nsuid] = g.name;
+              refreshAfterHiddenChange();
+              showToast("已隱藏「" + g.name + "」", function () { delete hidden.games[g.nsuid]; refreshAfterHiddenChange(); });
+            });
+            var pubBtn = menu.querySelector('[data-act="pub"]');
+            if (pubBtn) pubBtn.addEventListener("click", function () {
+              hidden.pubs[pk] = g.publisher;
+              refreshAfterHiddenChange();
+              showToast("已隱藏發行商「" + g.publisher + "」共 " + pubCount + " 款", function () { delete hidden.pubs[pk]; refreshAfterHiddenChange(); });
+            });
+          });
+        });
       }
 
       /* ---------- control wiring ---------- */
@@ -871,10 +994,10 @@
       bindToggle("fFav", "favOnly");
       $("pubQ").addEventListener("input", function () { renderPubList(this.value); });
       function clearAll() {
-        state = { q: "", genre: "", pubs: {}, platform: "", priceMin: "", priceMax: "", minDisc: 0, endingIn: "", sale: false, zh: false, released: false, favOnly: false, sort: state.sort, page: 1 };
+        state = { q: "", genre: "", pubs: {}, platform: "", priceMin: "", priceMax: "", minDisc: 0, endingIn: "", sale: false, zh: false, released: false, favOnly: false, showHidden: false, sort: state.sort, page: 1 };
         $("q").value = ""; $("platform").value = ""; $("priceMin").value = ""; $("priceMax").value = "";
         $("minDisc").value = "0"; $("endingIn").value = "";
-        ["fSale", "fZh", "fReleased", "fFav"].forEach(function (id) {
+        ["fSale", "fZh", "fReleased", "fFav", "fShowHidden"].forEach(function (id) {
           $(id).checked = false;
           $(id).closest(".toggle").classList.remove("on");
         });
@@ -889,6 +1012,42 @@
       $("emptyClear").addEventListener("click", clearAll);
       $("retryBtn").addEventListener("click", load);
 
+      document.addEventListener("click", function () {
+        var m = document.querySelector(".card-menu");
+        if (m) m.remove();
+      });
+      bindToggle("fShowHidden", "showHidden");
+      $("exportHidden").addEventListener("click", function () {
+        var blob = new Blob([JSON.stringify(hidden, null, 2)], { type: "application/json" });
+        var a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "nintendo-catalog-hidden.json";
+        a.click();
+        URL.revokeObjectURL(a.href);
+      });
+      $("importHidden").addEventListener("change", function () {
+        var f = this.files && this.files[0];
+        if (!f) return;
+        var reader = new FileReader();
+        reader.onload = function () {
+          try {
+            var v = JSON.parse(reader.result);
+            if (!v || typeof v !== "object") throw new Error("bad");
+            hidden = { games: v.games || {}, pubs: v.pubs || {} };
+            refreshAfterHiddenChange();
+            showToast("隱藏清單已匯入", null);
+          } catch (e) { showToast("匯入失敗，檔案格式不對", null); }
+        };
+        reader.readAsText(f);
+        this.value = "";
+      });
+      $("clearHidden").addEventListener("click", function () {
+        var backup = JSON.parse(JSON.stringify(hidden));
+        hidden = { games: {}, pubs: {} };
+        refreshAfterHiddenChange();
+        showToast("已全部取消隱藏", function () { hidden = backup; refreshAfterHiddenChange(); });
+      });
+      renderHiddenPanel();
       load();
     </script>
   </body>
